@@ -113,3 +113,10 @@ async def test_runtime_import_runs_off_event_loop(monkeypatch):
 
     assert runtime.start_calls == 1
     assert runtime.stop_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_ping_returns_empty_204_response():
+    response = await main.ping()
+    assert response.status_code == 204
+    assert response.body == b""
