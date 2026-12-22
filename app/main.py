@@ -82,9 +82,10 @@ async def lifespan(app):
 app = FastAPI(title="NSE Group 3 Hunter", version=VERSION, lifespan=lifespan)
 
 
-@app.get("/ping")
+@app.get("/ping", include_in_schema=False)
 async def ping():
-    return {"status": "ok", "mode": "SIGNAL_ONLY", "orders_enabled": False}
+    """Silent keep-alive endpoint; returns HTTP 204 with an empty response body."""
+    return Response(status_code=204)
 
 
 @app.get("/health")
