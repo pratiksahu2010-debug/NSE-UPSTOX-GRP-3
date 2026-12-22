@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: nse-trend-continuation-hunter
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ping
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: APP_ENV
+        value: production
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: SIGNAL_ONLY
+        value: "true"
+      - key: ORDERS_ENABLED
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: UPSTOX_ACCESS_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: WATCHLIST_SYMBOLS
+        sync: false
+      - key: MIN_SCORE
+        value: "65"

@@ -1,0 +1,52 @@
+name: NSE market-session keepalive
+
+on:
+  schedule:
+    # 07:30-15:30 IST, weekdays. Five-minute cadence gives more headroom below Render's
+    # 15-minute idle threshold; scheduled runs can still be delayed.
+    - cron: "*/5 2-10 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nse-market-session-keepalive
+  cancel-in-progress: true
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Wake service and inspect readiness
+        env:
+          SERVICE_URL: https://nse-trend-continuation-hunter.onrender.com
+        run: |
+          set -euo pipefail
+          hour_minute="$(date -u +%H%M)"
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]] && { (( 10#${hour_minute} < 200 )) || (( 10#${hour_minute} > 1000 )); }; then
+            echo "Outside NSE pre-market/market window; skipping."
+            exit 0
+          fi
+
+          echo "Sending liveness request to wake the Render service."
+          curl --retry 2 --retry-delay 5 --connect-timeout 10 --max-time 25 --fail --silent --show-error "${SERVICE_URL}/ping"
+
+          echo
+          echo "Checking readiness; startup may take a little time after spin-up."
+          for attempt in 1 2 3 4 5 6; do
+            health="$(curl --connect-timeout 10 --max-time 10 --fail --silent --show-error "${SERVICE_URL}/health" || true)"
+            if [[ -n "${health}" ]]; then
+              echo "${health}"
+              if HEALTH_JSON="${health}" python -c 'import json,os,sys; d=json.loads(os.environ["HEALTH_JSON"]); sys.exit(0 if d.get("service") == "ready" and d.get("orders_enabled") is False and d.get("signal_only") is True else 1)'; then
+                echo "Service is ready and signal-only."
+                exit 0
+              fi
+            fi
+            echo "Readiness not established (attempt ${attempt}/6); retrying in 20 seconds."
+            sleep 10
+          done
+
+          echo "::error::Render service did not become ready. Inspect /health and Render logs."
+          exit 1
