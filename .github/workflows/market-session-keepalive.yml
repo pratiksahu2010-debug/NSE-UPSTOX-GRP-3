@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Wake service and inspect readiness
         env:
-          SERVICE_URL: https://nse-trend-continuation-hunter.onrender.com
+          SERVICE_URL: https://nse-upstox-grp-3.onrender.com
         run: |
           set -euo pipefail
           hour_minute="$(date -u +%H%M)"
