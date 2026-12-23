@@ -43,5 +43,18 @@ python -m app.backtest candles.csv --cost-bps 10
 ```
 Underlying only: no option premium, spread or slippage beyond the cost setting. The database holds about 60 days, so use a longer export for a meaningful test and paper trade first.
 
+## Short-term trade monitoring (30-60 minutes)
+
+Every accepted signal is persisted as a pending monitor record. The monitor uses the **next completed 5-minute candle's open** as its entry reference; if that exact next candle is missing, the setup is marked missed rather than entered late. Telegram updates report the confirmed entry, T1, T2, stop, and time exits.
+
+- T1 (0.75R for ORB) is an information alert; it does not claim a partial fill or move the stop.
+- T2 (1.5R for ORB) is the monitor's terminal profit exit reference. T3 (2R) remains a stretch reference in the original signal.
+- At 30 minutes, the monitor exits if maximum favourable excursion has not reached +0.5R.
+- Otherwise, it exits by 60 minutes, or earlier on the stop / T2.
+- If stop and target are both touched in one 5-minute candle, stop is assumed first (conservative ordering).
+- Trade state and a deduplicated Telegram event outbox are stored in Neon Postgres, so a Render restart does not erase active monitoring. Telegram delivery retries on failure.
+
+This is **signal monitoring only**. Prices are underlying references, not guaranteed executable fills; no orders are placed and no broker position is inferred. Paper-test the alerts and compare actual execution/slippage before relying on them.
+
 ## Not included
 Option contract selection (the spec allows publishing the underlying signal only) and an exchange holiday calendar (holidays are detected from the feed's market status).
