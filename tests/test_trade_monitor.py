@@ -17,7 +17,7 @@ def test_trade_enters_next_bar_and_notifies_t1_once():
     state, events = advance_trade(pending_trade(), bar(TODAY, 4, 100, 100.9, 99.8, 100.7))
     assert state["status"] == "OPEN"
     assert state["entry"] == 100
-    assert [event for event, _ in events] == ["T1_HIT"]
+    assert [event for event, _ in events] == ["ENTRY_OPENED", "T1_HIT"]
     state, events = advance_trade(state, bar(TODAY, 5, 100.7, 100.9, 100.4, 100.8))
     assert not events
 
@@ -35,6 +35,7 @@ def test_stop_has_priority_when_stop_and_target_hit_same_bar():
     assert state["status"] == "CLOSED"
     assert state["exit_reason"] == "STOP"
     assert state["exit_price"] == 99.0
+    assert [event for event, _ in events] == ["ENTRY_OPENED", "STOP"]
 
 
 def test_no_progress_exit_at_30_minutes():
