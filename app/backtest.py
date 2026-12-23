@@ -36,7 +36,10 @@ def load_csv(path: Path) -> dict[str, list[Candle]]:
     return {k: [v[s] for s in sorted(v)] for k, v in data.items()}
 
 
-def simulate(signal: Signal, series: Series, i: int, cost_bps: float) -> tuple[dict, int] | None:
+def simulate(signal: Signal, series: Series, i: int, cost_bps: float,
+             max_hold_minutes: int = 60, no_progress_minutes: int = 30,
+             min_progress_r: float = 0.5) -> tuple[dict, int] | None:
+    """Replay a short-term trade with a 30m progress check and 60m time stop."""
     bars = series.bars
     j = i + 1
     if j >= len(bars) or bars[j].start != bars[i].start + FIVE or series.day[j] != series.day[i]:
@@ -45,28 +48,45 @@ def simulate(signal: Signal, series: Series, i: int, cost_bps: float) -> tuple[d
     entry, stop, target = bars[j].open, signal.stop, signal.target2
     risk = sign * (entry - stop)
     if risk <= 0 or sign * (target - entry) <= 0:
-        return None  # gapped through the stop or target before entry
-    exit_price, reason, k = bars[j].close, "TIME", j
-    for k in range(j, len(bars)):
+        return None
+    max_bars = max(1, max_hold_minutes // 5)
+    progress_bars = max(1, no_progress_minutes // 5)
+    last = min(len(bars) - 1, j + max_bars - 1)
+    exit_price, reason, k = bars[j].close, "TIME_60M", j
+    best_favourable = 0.0
+    worst_adverse = 0.0
+    for k in range(j, last + 1):
         bar = bars[k]
         if series.day[k] != series.day[i]:
             k -= 1
             break
+        favourable = sign * ((bar.high if sign == 1 else bar.low) - entry)
+        adverse = sign * ((bar.low if sign == 1 else bar.high) - entry)
+        best_favourable = max(best_favourable, favourable)
+        worst_adverse = min(worst_adverse, adverse)
+        # Conservative intrabar ordering: if stop and target both trade, stop wins.
         if sign * ((bar.low if sign == 1 else bar.high) - stop) <= 0:
-            worst = min(bar.open, stop) if sign == 1 else max(bar.open, stop)
-            exit_price, reason = worst, "STOP"
+            exit_price = min(bar.open, stop) if sign == 1 else max(bar.open, stop)
+            reason = "STOP"
             break
         if sign * ((bar.high if sign == 1 else bar.low) - target) >= 0:
             exit_price, reason = target, "TARGET2"
             break
         exit_price = bar.close
-        if (series.local[k] + FIVE).time() >= SQUARE_OFF:
+        held = k - j + 1
+        if held >= progress_bars and best_favourable < min_progress_r * risk:
+            reason = "TIME_NO_PROGRESS_30M"
+            break
+        if held >= max_bars or (series.local[k] + FIVE).time() >= SQUARE_OFF:
+            reason = "TIME_60M"
             break
     net = sign * (exit_price - entry) - entry * cost_bps / 10000
+    held_minutes = max(5, (k - j + 1) * 5)
     return {"symbol": signal.symbol, "engine": signal.engine, "direction": signal.direction,
             "score": signal.score, "signal_time": signal.candle_time.isoformat(),
-            "entry": entry, "exit": exit_price, "reason": reason, "net_r": net / risk}, k
-
+            "entry": entry, "exit": exit_price, "reason": reason, "net_r": net / risk,
+            "hold_minutes": held_minutes, "mfe_r": round(best_favourable / risk, 3),
+            "mae_r": round(abs(worst_adverse) / risk, 3)}, k
 
 def run(data: dict[str, list[Candle]], cost_bps: float = 10.0, min_score: int = 65) -> list[dict]:
     trades = []

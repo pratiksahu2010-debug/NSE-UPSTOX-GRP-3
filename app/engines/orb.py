@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import time
 from statistics import median
 
-from app.engines.common import Signal, room_in_r, scale, targets
+from app.engines.common import Signal, room_in_r, scale
 from app.engines.series import Series
 from app.session import FIVE
 
@@ -172,7 +172,12 @@ def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list
         regime = (6 if 0.75 <= ratio <= 1.5 else 3) + (4 if range_atr <= 1.2 else 2)
         location_score = scale(min(room, 3), 1.5, 3, 10)
         score = min(100, structure + participation + trend + candle + regime + location_score)
-        t1, t2, t3 = targets(bar.close, risk, sign, room, next_level)
+        # Short-horizon targets: 0.75R / 1.5R / 2R.
+        t1 = bar.close + sign * risk * 0.75
+        t2 = bar.close + sign * risk * 1.50
+        t3 = bar.close + sign * risk * 2.00
+        if next_level is not None and room < 2.0:
+            t2 = next_level
         out.append(Signal(
             symbol, "ORB", direction, score, bar.start, bar.close, stop, t1, t2, t3,
             event=f"Opening range breakout ({acceptance_type})",
@@ -187,6 +192,7 @@ def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list
                 f"Breakout RVOL {rvol:.2f}; body ratio {body:.2f}",
                 f"EMA9/21 and DI aligned; ADX {s.adx[i]:.1f}{' rising' if adx_rising else ''}",
                 f"VWAP {s.vwap[i]:.2f}; available room {room:.2f}R",
+                "Trade plan: 30-60 min; reassess at 30 min if follow-through is below +0.5R; time exit by 60 min",
             ],
         ))
     return out

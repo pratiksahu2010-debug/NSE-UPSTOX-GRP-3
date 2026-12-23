@@ -13,6 +13,10 @@ def test_orb_requires_second_candle_acceptance():
     assert [s.direction for s in signals] == ["LONG"]
     s = signals[0]
     assert s.stop < s.entry < s.target1 < s.target2 < s.target3
+    risk = s.entry - s.stop
+    assert round((s.target1 - s.entry) / risk, 2) == 0.75
+    assert round((s.target2 - s.entry) / risk, 2) == 1.50
+    assert round((s.target3 - s.entry) / risk, 2) == 2.00
     assert s.event_key == "ORB:2026-12-21:LONG"
     assert "hold" in s.event
 
@@ -87,3 +91,31 @@ def test_backtest_replays_engines():
     trades = run({"T": bars})
     assert [t["reason"] for t in trades] == ["TARGET2"]
     assert report(trades)["all"]["trades"] == 1
+
+
+def test_backtest_enforces_short_holding_window():
+    from app.backtest import simulate
+    from tests.helpers import TODAY, bar
+    signal = orb.evaluate(*last(history() + orb_confirmed_day()), "T")[0]
+    prefix = history() + orb_confirmed_day()
+    flat = [bar(TODAY, i, 102.60, 102.70, 102.50, 102.60, 1000) for i in range(5, 18)]
+    series = Series(prefix + flat)
+    result = simulate(signal, series, len(prefix) - 1, cost_bps=0)
+    assert result is not None
+    trade, _ = result
+    assert trade["reason"] == "TIME_NO_PROGRESS_30M"
+    assert trade["hold_minutes"] == 30
+
+
+def test_backtest_hard_exits_by_60_minutes():
+    from app.backtest import simulate
+    from tests.helpers import TODAY, bar
+    signal = orb.evaluate(*last(history() + orb_confirmed_day()), "T")[0]
+    prefix = history() + orb_confirmed_day()
+    flat = [bar(TODAY, i, 102.60, 102.70, 102.50, 102.60, 1000) for i in range(5, 20)]
+    series = Series(prefix + flat)
+    result = simulate(signal, series, len(prefix) - 1, cost_bps=0, min_progress_r=0)
+    assert result is not None
+    trade, _ = result
+    assert trade["reason"] == "TIME_60M"
+    assert trade["hold_minutes"] == 60
