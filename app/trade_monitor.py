@@ -34,6 +34,7 @@ def advance_trade(trade: dict, bar) -> tuple[dict, list[tuple[str, dict]]]:
             return state, events
         state["risk"] = risk
         state["status"] = "OPEN"
+        events.append(("ENTRY_OPENED", state.copy()))
 
     if state["status"] != "OPEN":
         return state, events

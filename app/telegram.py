@@ -53,7 +53,10 @@ def format_trade_update(event_type: str, payload: dict) -> str:
     stop = payload.get("stop")
     exit_price = payload.get("exit_price")
     lines = [f"TRADE UPDATE | {module} | {symbol} | {side}"]
-    if event_type == "T1_HIT":
+    if event_type == "ENTRY_OPENED":
+        lines.append(f"Next 5m candle entry confirmed at: {entry:.2f}")
+        lines.append(f"Initial stop: {stop:.2f} | T1 {payload.get('target1', 0):.2f} | T2 {payload.get('target2', 0):.2f}")
+    elif event_type == "T1_HIT":
         lines.append(f"Target 1 reached: {payload.get('target1', 0):.2f}")
         lines.append("Trade remains open; original stop is unchanged.")
     elif event_type == "T2_HIT":
