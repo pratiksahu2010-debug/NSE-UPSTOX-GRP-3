@@ -1,8 +1,8 @@
 """Engine 3A - Opening Range Breakout with causal breakout acceptance.
 
-The engine deliberately waits for a second closed candle after the initial
-range break. A setup is reconstructed from candles on every evaluation, so
-confirmation survives process restarts and behaves identically in replay.
+The engine waits for a second closed candle after the initial range break.
+The setup is reconstructed from candles on every evaluation, so confirmation
+survives process restarts and behaves identically in live scans and replay.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class OrbParams:
     max_extension_atr: float = 0.80
     width_ratio: tuple[float, float] = (0.6, 1.8)
     min_range_atr: float = 0.5
-    max_range_atr: float = 1.5
+    max_range_atr: float = 2.0
     max_confirm_bars: int = 3
     max_retest_depth_atr: float = 0.20
     min_adx: float = 14.0
@@ -65,7 +65,6 @@ def _acceptance(s: Series, breakout: int, confirm: int, level: float,
         return False, ""
     if sign * (current.close - current.open) <= 0:
         return False, ""
-    # Any close back through the range after the initial break invalidates it.
     if any(sign * (bars[k].close - level) <= 0 for k in range(breakout + 1, confirm)):
         return False, ""
     adverse = (level - current.low) if sign == 1 else (current.high - level)
@@ -79,19 +78,15 @@ def _acceptance(s: Series, breakout: int, confirm: int, level: float,
 def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list[Signal]:
     count = p.range_minutes // 5
     start = s.day_start[i]
-    if i < start + count + 1:
-        return []
-    close_at = (s.local[i] + FIVE).time()
-    if close_at > p.cutoff:
+    if i < start + count + 1 or (s.local[i] + FIVE).time() > p.cutoff:
         return []
 
     opening = _opening(s, start, count)
     if opening is None:
         return []
     high, low = opening
-    width = high - low
-    atr = s.atr[i]
-    if atr <= 0 or width <= 0:
+    width, atr = high - low, s.atr[i]
+    if width <= 0 or atr <= 0:
         return []
     range_atr = width / atr
     if not p.min_range_atr <= range_atr <= p.max_range_atr:
@@ -112,14 +107,15 @@ def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list
     bar = s.bars[i]
     out: list[Signal] = []
     first = max(start + count, i - p.max_confirm_bars)
-    # Search only earlier candles for the initial break; current candle is the
-    # first confirmation candle. Earlier accepted confirmations suppress repeats.
     for direction, sign, level in (("LONG", 1, high), ("SHORT", -1, low)):
         trigger_buffer = max(p.buffer_atr * atr, bar.close * 0.0003)
         trigger = level + sign * trigger_buffer
         candidate = None
         for breakout in range(first, i):
             b = s.bars[breakout]
+            breakout_atr = s.atr[breakout]
+            if breakout_atr <= 0:
+                continue
             prior_close = s.bars[breakout - 1].close
             if not (sign * (b.close - trigger) > 0 and sign * (prior_close - trigger) <= 0):
                 continue
@@ -127,23 +123,21 @@ def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list
             if rvol is None or rvol < p.min_rvol:
                 continue
             location = _directional_location(s, breakout, sign)
-            if location < p.min_close_location or _body_ratio(b) < p.min_body_ratio:
+            body = _body_ratio(b)
+            if location < p.min_close_location or body < p.min_body_ratio:
                 continue
-            extension = sign * (b.close - level) / s.atr[breakout]
-            if s.atr[breakout] <= 0 or extension > p.max_extension_atr:
+            extension = sign * (b.close - level) / breakout_atr
+            if extension > p.max_extension_atr:
                 continue
             if candidate is None or breakout > candidate[0]:
-                candidate = (breakout, rvol, location, extension)
+                candidate = (breakout, rvol, location, extension, body)
         if candidate is None:
             continue
 
-        breakout, rvol, location, extension = candidate
-        accepted, acceptance_type = _acceptance(
-            s, breakout, i, level, trigger, sign, atr, p
-        )
+        breakout, rvol, location, extension, body = candidate
+        accepted, acceptance_type = _acceptance(s, breakout, i, level, trigger, sign, atr, p)
         if not accepted:
             continue
-        # Do not emit a delayed duplicate if an earlier candle already accepted.
         if any(_acceptance(s, breakout, k, level, trigger, sign, s.atr[k], p)[0]
                for k in range(breakout + 1, i)):
             continue
@@ -154,12 +148,14 @@ def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list
         adx_rising = s.adx[i] > s.adx[i - 1]
         if not (vwap_ok and ema_ok and di_gap > p.min_di_gap):
             continue
-        if s.adx[i] < p.min_adx and not (adx_rising and s.adx[i] >= 12):
+        # Low absolute ADX can occur early in a session. Permit it only when
+        # the actual breakout candle has exceptional participation and body.
+        if s.adx[i] < p.min_adx and not (
+            adx_rising and (s.adx[i] >= 12 or (rvol >= 2.0 and body >= 0.70))
+        ):
             continue
 
-        # Structural stop sits beyond the broken edge; retests use their
-        # confirmed rejection extreme when that produces a tighter valid stop.
-        stop_distance = max(0.25 * atr, min(width * 0.5, 0.75 * atr))
+        stop_distance = max(0.20 * atr, min(width * 0.35, 0.50 * atr))
         stop = level - sign * stop_distance
         risk = sign * (bar.close - stop)
         if risk <= 0:
@@ -168,12 +164,10 @@ def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list
         if room < p.min_room_r:
             continue
 
-        # Six transparent components: structure, participation, trend, candle,
-        # regime and available room. Hard failures above cannot be offset by score.
         structure = 15 + scale(location, p.min_close_location, 0.95, 10)
         participation = scale(rvol, p.min_rvol, 2.5, 20)
         trend = (7 if ema_ok else 0) + (7 if di_gap >= 5 else 4) + (6 if adx_rising else 3)
-        candle = scale(_body_ratio(s.bars[breakout]), p.min_body_ratio, 0.9, 8)
+        candle = scale(body, p.min_body_ratio, 0.9, 8)
         candle += scale(_directional_location(s, i, sign), 0.6, 0.95, 7)
         regime = (6 if 0.75 <= ratio <= 1.5 else 3) + (4 if range_atr <= 1.2 else 2)
         location_score = scale(min(room, 3), 1.5, 3, 10)
@@ -190,7 +184,7 @@ def evaluate(s: Series, i: int, symbol: str, p: OrbParams = OrbParams()) -> list
                 f"Initial close accepted {'above OR high' if sign == 1 else 'below OR low'} {level:.2f}",
                 f"Second closed candle confirmed {acceptance_type}",
                 f"OR width {width:.2f} ({range_atr:.2f} ATR; {ratio:.2f}x recent median)",
-                f"Breakout RVOL {rvol:.2f}; body ratio {_body_ratio(s.bars[breakout]):.2f}",
+                f"Breakout RVOL {rvol:.2f}; body ratio {body:.2f}",
                 f"EMA9/21 and DI aligned; ADX {s.adx[i]:.1f}{' rising' if adx_rising else ''}",
                 f"VWAP {s.vwap[i]:.2f}; available room {room:.2f}R",
             ],

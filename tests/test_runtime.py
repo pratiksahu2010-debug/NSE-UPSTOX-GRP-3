@@ -9,12 +9,12 @@ from app.config import settings
 from app.engines import Series, scan
 from app.session import FIVE
 from app.telegram import TelegramError, format_message, notify
-from tests.helpers import KEY, history, orb_day
+from tests.helpers import KEY, history, orb_day, orb_confirmed_day
 
 
 @pytest.mark.asyncio
 async def test_bar_to_signal_exactly_once(monkeypatch):
-    bars = history() + orb_day()
+    bars = history() + orb_confirmed_day()
     now = bars[-1].start + FIVE + timedelta(seconds=5)
     published = []
 
@@ -43,7 +43,7 @@ async def test_missing_bars_detected(monkeypatch):
 
 
 def test_gap_and_stale_bars_are_blocked():
-    bars = history() + orb_day()
+    bars = history() + orb_confirmed_day()
     now = bars[-1].start + FIVE
     assert engine.evaluate_latest(bars, "T", now) is not None
     assert engine.evaluate_latest(bars, "T", now + timedelta(minutes=10)) is None
@@ -54,7 +54,7 @@ def test_gap_and_stale_bars_are_blocked():
 async def test_telegram_errors_never_contain_the_token(monkeypatch):
     monkeypatch.setattr(settings, "telegram_bot_token", "123:SECRET")
     monkeypatch.setattr(settings, "telegram_chat_id", "1")
-    bars = history() + orb_day()
+    bars = history() + orb_confirmed_day()
     signal = scan(Series(bars), len(bars) - 1, "TEST")
     assert "ORB | TEST" in format_message(signal, 1)
     transport = httpx.MockTransport(lambda request: httpx.Response(400, json={"ok": False}))
@@ -66,7 +66,7 @@ async def test_telegram_errors_never_contain_the_token(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_repaired_gap_is_still_evaluated(monkeypatch):
-    bars = history() + orb_day()
+    bars = history() + orb_confirmed_day()
     published = []
 
     async def publish(signal, key):

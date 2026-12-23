@@ -1,6 +1,6 @@
 from app.engines import Series, scan
 from app.engines import liquidity_sweep, orb
-from tests.helpers import history, orb_day, sweep_day, wide_history
+from tests.helpers import history, orb_day, orb_confirmed_day, sweep_day, wide_history
 
 
 def last(bars):
@@ -8,14 +8,8 @@ def last(bars):
     return series, len(bars) - 1
 
 
-def confirmed_orb_day(volume=3000):
-    from tests.helpers import TODAY, bar
-    return orb_day(volume) + [bar(TODAY, 4, 102.35, 102.75, 102.20, 102.60, 2600)]
-
-
 def test_orb_requires_second_candle_acceptance():
-    bars = history() + confirmed_orb_day()
-    signals = orb.evaluate(*last(bars), "T")
+    signals = orb.evaluate(*last(history() + orb_confirmed_day()), "T")
     assert [s.direction for s in signals] == ["LONG"]
     s = signals[0]
     assert s.stop < s.entry < s.target1 < s.target2 < s.target3
@@ -24,9 +18,7 @@ def test_orb_requires_second_candle_acceptance():
 
 
 def test_orb_rejects_weak_volume():
-    from tests.helpers import TODAY, bar
-    bars = history() + orb_day(volume=900) + [bar(TODAY, 4, 102.35, 102.75, 102.20, 102.60, 2600)]
-    assert orb.evaluate(*last(bars), "T") == []
+    assert orb.evaluate(*last(history() + orb_confirmed_day(volume=900)), "T") == []
 
 
 def test_orb_rejects_failed_acceptance():
@@ -45,7 +37,7 @@ def test_orb_rejects_wick_only_breakout():
 
 def test_orb_fires_once_not_on_continuation():
     from tests.helpers import TODAY, bar
-    bars = history() + confirmed_orb_day() + [bar(TODAY, 5, 102.60, 103.0, 102.5, 102.9, 3000)]
+    bars = history() + orb_confirmed_day() + [bar(TODAY, 5, 102.60, 103.0, 102.5, 102.9, 3000)]
     assert orb.evaluate(*last(bars), "T") == []
 
 
@@ -84,14 +76,14 @@ def test_quiet_market_is_silent():
 
 
 def test_payload_round_trip():
-    s = scan(*last(history() + confirmed_orb_day()), "T")
+    s = scan(*last(history() + orb_confirmed_day()), "T")
     assert type(s).from_payload(s.payload()) == s
 
 
 def test_backtest_replays_engines():
     from app.backtest import report, run
     from tests.helpers import TODAY, bar
-    bars = history() + confirmed_orb_day() + [bar(TODAY, i, 103.0, 105.0, 102.8, 104.8) for i in range(5, 8)]
+    bars = history() + orb_confirmed_day() + [bar(TODAY, i, 103.0, 105.0, 102.8, 104.8) for i in range(5, 8)]
     trades = run({"T": bars})
     assert [t["reason"] for t in trades] == ["TARGET2"]
     assert report(trades)["all"]["trades"] == 1

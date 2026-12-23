@@ -45,6 +45,10 @@ def orb_day(volume=3000) -> list[Candle]:
     ]
 
 
+def orb_confirmed_day(volume=3000):
+    return orb_day(volume) + [bar(TODAY, 4, 102.35, 102.75, 102.20, 102.60, 2600)]
+
+
 def sweep_day(reclaim_close=101.6, volume=2500) -> list[Candle]:
     """Previous day high is 102.0: poke above it, close back, then break down."""
     return [
