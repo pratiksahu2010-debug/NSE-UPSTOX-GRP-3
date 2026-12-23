@@ -15,7 +15,7 @@ import httpx
 
 import app.database as database
 from app.config import settings
-from app.engine import data_complete, deliver_pending_alerts, evaluate_latest, fresh, publish
+from app.engine import data_complete, deliver_pending_alerts, deliver_pending_trade_events, evaluate_latest, fresh, publish
 from app.history import fetch_intraday, warmup
 from app.instruments import resolve_symbols
 from app.session import IST, expected_bars, is_session_bar
@@ -55,7 +55,7 @@ class MarketRuntime:
         self.counters = dict.fromkeys((
             "minute_updates", "queue_drops", "live_bars", "repaired_bars", "repair_failures",
             "evaluations", "signals_created", "strategy_failures", "persistence_failures",
-            "telegram_sent", "telegram_failed"), 0)
+            "telegram_sent", "telegram_failed", "trade_events_created", "trade_monitor_failures"), 0)
 
     async def start(self) -> None:
         production = settings.app_env.strip().lower() == "production"
@@ -150,6 +150,18 @@ class MarketRuntime:
                 self.counters["persistence_failures"] += 1
         if not changed:
             return
+        # Advance persisted trade lifecycles on every newly accepted completed bar.
+        # Process repaired bars chronologically so a restart/gap cannot reorder events.
+        if database.pool is not None:
+            for completed in sorted(changed, key=lambda item: item.start):
+                try:
+                    emitted = await database.advance_trade_bar(key, completed)
+                    self.counters["trade_events_created"] += emitted
+                    if emitted:
+                        self.alert_ready.set()
+                except Exception:
+                    self.counters["trade_monitor_failures"] += 1
+                    logger.exception("Trade monitor failed for %s", key)
         ordered = sorted(store)
         for stale in ordered[:-KEEP_BARS]:
             del store[stale]
@@ -233,6 +245,7 @@ class MarketRuntime:
         while True:
             try:
                 await deliver_pending_alerts(self.client, self._record_alert)
+                await deliver_pending_trade_events(self.client)
             except Exception:
                 logger.exception("Telegram outbox worker failed; will retry")
             try:

@@ -45,6 +45,34 @@ CREATE TABLE IF NOT EXISTS nse_trend_continuation_hunter.telegram_outbox(
 CREATE INDEX IF NOT EXISTS telegram_outbox_pending_idx
  ON nse_trend_continuation_hunter.telegram_outbox(status,next_attempt);
 
+CREATE TABLE IF NOT EXISTS nse_trend_continuation_hunter.trade_monitor(
+ signal_id BIGINT PRIMARY KEY REFERENCES nse_trend_continuation_hunter.signals(id) ON DELETE CASCADE,
+ instrument_key TEXT NOT NULL, symbol TEXT NOT NULL, module TEXT NOT NULL,
+ direction TEXT NOT NULL, signal_time TIMESTAMPTZ NOT NULL,
+ status TEXT NOT NULL DEFAULT 'PENDING_ENTRY',
+ entry DOUBLE PRECISION, stop DOUBLE PRECISION NOT NULL,
+ target1 DOUBLE PRECISION NOT NULL, target2 DOUBLE PRECISION NOT NULL,
+ risk DOUBLE PRECISION, entry_time TIMESTAMPTZ,
+ best_favourable DOUBLE PRECISION NOT NULL DEFAULT 0,
+ target1_notified BOOLEAN NOT NULL DEFAULT FALSE,
+ exit_reason TEXT, exit_price DOUBLE PRECISION,
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS trade_monitor_active_idx
+ ON nse_trend_continuation_hunter.trade_monitor(instrument_key,status,signal_time);
+
+CREATE TABLE IF NOT EXISTS nse_trend_continuation_hunter.trade_events(
+ id BIGSERIAL PRIMARY KEY,
+ signal_id BIGINT NOT NULL REFERENCES nse_trend_continuation_hunter.signals(id) ON DELETE CASCADE,
+ event_type TEXT NOT NULL, payload JSONB NOT NULL,
+ status TEXT NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
+ next_attempt TIMESTAMPTZ NOT NULL DEFAULT NOW(), last_error TEXT,
+ sent_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ UNIQUE(signal_id,event_type)
+);
+CREATE INDEX IF NOT EXISTS trade_events_pending_idx
+ ON nse_trend_continuation_hunter.trade_events(status,next_attempt,id);
+
 -- Group 3: one alert per underlying and market event, across restarts.
 ALTER TABLE nse_trend_continuation_hunter.signals ADD COLUMN IF NOT EXISTS event_key TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS signals_event_idx
@@ -136,6 +164,14 @@ async def insert_signal(signal, instrument_key, cooldown_minutes):
                 VALUES($1) ON CONFLICT DO NOTHING""",
                 signal_id,
             )
+            await connection.execute(
+                """INSERT INTO nse_trend_continuation_hunter.trade_monitor
+                (signal_id,instrument_key,symbol,module,direction,signal_time,stop,target1,target2)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                ON CONFLICT(signal_id) DO NOTHING""",
+                signal_id, instrument_key, signal.symbol, signal.engine, signal.direction,
+                signal.candle_time, signal.stop, signal.target1, signal.target2,
+            )
             return signal_id
 
 
@@ -198,3 +234,84 @@ async def mark_alert_failed(signal_id, error):
                 SET status='ALERT_PENDING' WHERE id=$1""",
                 signal_id,
             )
+
+
+
+async def advance_trade_bar(instrument_key, bar):
+    """Advance active trades transactionally; persist state and deduplicated events."""
+    from app.trade_monitor import advance_trade
+
+    emitted = 0
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            rows = await connection.fetch(
+                """SELECT * FROM nse_trend_continuation_hunter.trade_monitor
+                WHERE instrument_key=$1 AND status IN ('PENDING_ENTRY','OPEN')
+                  AND signal_time < $2
+                ORDER BY signal_time FOR UPDATE""",
+                instrument_key, bar.start,
+            )
+            for row in rows:
+                state, events = advance_trade(dict(row), bar)
+                await connection.execute(
+                    """UPDATE nse_trend_continuation_hunter.trade_monitor SET
+                    status=$2,entry=$3,entry_time=$4,risk=$5,best_favourable=$6,
+                    target1_notified=$7,exit_reason=$8,exit_price=$9,updated_at=NOW()
+                    WHERE signal_id=$1""",
+                    row["signal_id"], state["status"], state.get("entry"),
+                    state.get("entry_time"), state.get("risk"),
+                    state.get("best_favourable", 0), state.get("target1_notified", False),
+                    state.get("exit_reason"), state.get("exit_price"),
+                )
+                for event_type, payload in events:
+                    safe_payload = {
+                        "signal_id": int(row["signal_id"]), "symbol": row["symbol"],
+                        "module": row["module"], "direction": row["direction"],
+                        "entry": state.get("entry"), "stop": state.get("stop"),
+                        "target1": state.get("target1"), "target2": state.get("target2"),
+                        "exit_price": payload.get("exit_price"),
+                        "exit_reason": payload.get("exit_reason"),
+                        "best_favourable": payload.get("best_favourable", 0),
+                    }
+                    await connection.execute(
+                        """INSERT INTO nse_trend_continuation_hunter.trade_events
+                        (signal_id,event_type,payload) VALUES($1,$2,$3::jsonb)
+                        ON CONFLICT(signal_id,event_type) DO NOTHING""",
+                        row["signal_id"], event_type, json.dumps(safe_payload),
+                    )
+                    emitted += 1
+    return emitted
+
+
+async def pending_trade_events(limit=50):
+    async with pool.acquire() as connection:
+        rows = await connection.fetch(
+            """SELECT id,signal_id,event_type,payload,attempts
+            FROM nse_trend_continuation_hunter.trade_events
+            WHERE status='PENDING' AND next_attempt<=NOW()
+            ORDER BY next_attempt,id LIMIT $1""", limit,
+        )
+    return [{
+        "id": int(row["id"]), "signal_id": int(row["signal_id"]),
+        "event_type": row["event_type"],
+        "payload": row["payload"] if isinstance(row["payload"], dict) else json.loads(row["payload"]),
+        "attempts": row["attempts"],
+    } for row in rows]
+
+
+async def mark_trade_event_sent(event_id):
+    async with pool.acquire() as connection:
+        await connection.execute(
+            """UPDATE nse_trend_continuation_hunter.trade_events
+            SET status='SENT',sent_at=NOW(),last_error=NULL WHERE id=$1""", event_id)
+
+
+async def mark_trade_event_failed(event_id, error):
+    async with pool.acquire() as connection:
+        await connection.execute(
+            """UPDATE nse_trend_continuation_hunter.trade_events
+            SET attempts=attempts+1,
+                next_attempt=NOW()+make_interval(secs => LEAST(300.0,5.0*power(2,attempts))::double precision),
+                last_error=$2 WHERE id=$1 AND status='PENDING'""",
+            event_id, str(error)[:1000],
+        )

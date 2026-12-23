@@ -43,3 +43,44 @@ async def notify(client: httpx.AsyncClient, signal: Signal, signal_id) -> None:
         raise TelegramError(type(exc).__name__) from None
     if not ok:
         raise TelegramError(f"HTTP {response.status_code}")
+
+
+def format_trade_update(event_type: str, payload: dict) -> str:
+    side = "LONG" if payload.get("direction") == "LONG" else "SHORT"
+    symbol = payload.get("symbol", "UNKNOWN")
+    module = payload.get("module", "SIGNAL")
+    entry = payload.get("entry")
+    stop = payload.get("stop")
+    exit_price = payload.get("exit_price")
+    lines = [f"TRADE UPDATE | {module} | {symbol} | {side}"]
+    if event_type == "T1_HIT":
+        lines.append(f"Target 1 reached: {payload.get('target1', 0):.2f}")
+        lines.append("Trade remains open; original stop is unchanged.")
+    elif event_type == "T2_HIT":
+        lines.append(f"Target 2 reached: {payload.get('target2', 0):.2f}")
+        lines.append(f"Monitor exit reference: {exit_price:.2f}")
+    elif event_type == "STOP":
+        lines.append(f"Stop triggered. Exit reference: {exit_price:.2f}")
+    elif event_type == "TIME_NO_PROGRESS_30M":
+        lines.append(f"30-minute no-progress exit reference: {exit_price:.2f}")
+    elif event_type == "TIME_60M":
+        lines.append(f"60-minute time exit reference: {exit_price:.2f}")
+    elif event_type == "ENTRY_INVALIDATED":
+        lines.append(f"Next-candle entry invalidated. No trade opened at {entry:.2f}.")
+    lines.append(f"Entry {entry:.2f} | Original SL {stop:.2f}")
+    lines.append(f"Signal ID {payload.get('signal_id')}. Signal monitoring only; no orders placed.")
+    return "\n".join(lines)
+
+
+async def notify_trade_update(client: httpx.AsyncClient, event_type: str, payload: dict) -> None:
+    url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage"
+    try:
+        response = await client.post(url, json={
+            "chat_id": settings.telegram_chat_id,
+            "text": format_trade_update(event_type, payload),
+        })
+        ok = response.status_code == 200 and response.json().get("ok") is True
+    except (httpx.HTTPError, ValueError) as exc:
+        raise TelegramError(type(exc).__name__) from None
+    if not ok:
+        raise TelegramError(f"HTTP {response.status_code}")

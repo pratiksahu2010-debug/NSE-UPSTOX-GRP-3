@@ -77,3 +77,20 @@ async def deliver_pending_alerts(client, on_result=None) -> int:
             if on_result:
                 on_result("sent")
     return sent
+
+
+async def deliver_pending_trade_events(client) -> int:
+    if not (settings.telegram_bot_token and settings.telegram_chat_id):
+        return 0
+    from app.telegram import notify_trade_update
+    sent = 0
+    for item in await database.pending_trade_events():
+        try:
+            await notify_trade_update(client, item["event_type"], item["payload"])
+        except (TelegramError, KeyError, TypeError, ValueError) as exc:
+            logger.error("Trade update delivery failed for event %s: %s", item["id"], exc)
+            await database.mark_trade_event_failed(item["id"], exc)
+        else:
+            await database.mark_trade_event_sent(item["id"])
+            sent += 1
+    return sent
