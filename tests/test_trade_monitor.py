@@ -31,7 +31,7 @@ def test_trade_t2_closes_trade():
 
 
 def test_stop_has_priority_when_stop_and_target_hit_same_bar():
-    state, _ = advance_trade(pending_trade(), bar(TODAY, 4, 100, 101.7, 98.8, 100.5))
+    state, events = advance_trade(pending_trade(), bar(TODAY, 4, 100, 101.7, 98.8, 100.5))
     assert state["status"] == "CLOSED"
     assert state["exit_reason"] == "STOP"
     assert state["exit_price"] == 99.0
